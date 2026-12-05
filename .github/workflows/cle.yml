@@ -1,0 +1,40 @@
+# Affiche la clé publique qui correspond au secret QG_CLE_SIGNATURE : c'est elle que QG doit
+# contenir pour accepter les mises à jour publiées ici.
+name: Clé publique
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Outil
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Go 1.24.7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.24.7'
+          cache: false
+
+      - name: Tests de l'outil
+        run: |
+          go -C outil vet ./...
+          go -C outil test ./...
+
+      - name: Clé publique
+        env:
+          QG_CLE_SIGNATURE: ${{ secrets.QG_CLE_SIGNATURE }}
+        run: |
+          cle=$(go -C outil run . cle-publique)
+          echo "::notice title=Clé publique de QG::$cle"
+          echo "Clé publique à compiler dans QG : \`$cle\`" >> "$GITHUB_STEP_SUMMARY"

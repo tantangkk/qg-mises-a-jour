@@ -1,0 +1,123 @@
+# Publie la version envoyée sur la branche « version » (QG.exe, version.txt, notes.txt) :
+# auto-test sur un vrai Windows, signature du manifeste, relecture par QG.exe lui-même,
+# mise en ligne sur https://qg.app-etabli.fr (GitHub Pages), puis vérification en ligne.
+name: Publier
+
+on:
+  push:
+    branches: [version]
+  workflow_dispatch:
+    inputs:
+      premiere:
+        description: Première publication (le site ne répond pas encore)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  URL_PUBLIQUE: https://qg.app-etabli.fr/
+
+jobs:
+  preparer:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      version: ${{ steps.signature.outputs.version }}
+      cle: ${{ steps.signature.outputs.cle }}
+    steps:
+      - name: Outil
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version à publier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: version
+          path: version
+          persist-credentials: false
+
+      - name: Go 1.24.7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.24.7'
+          cache: false
+
+      - name: Tests de l'outil
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go -C outil vet ./...
+          go -C outil test ./...
+
+      - name: Auto-test de QG sur Windows
+        run: |
+          $rapport = Join-Path $env:RUNNER_TEMP 'rapport.txt'
+          $p = Start-Process -FilePath version\QG.exe -ArgumentList '-selftest', $rapport -Wait -PassThru
+          Get-Content $rapport
+          if ($p.ExitCode -ne 0) { throw "Auto-test en échec (code $($p.ExitCode))" }
+
+      - name: Signature
+        id: signature
+        env:
+          QG_CLE_SIGNATURE: ${{ secrets.QG_CLE_SIGNATURE }}
+          QG_PREMIERE: ${{ inputs.premiere && '1' || '' }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $v = go -C outil run . preparer ..\version ..\site $env:URL_PUBLIQUE
+          $cle = go -C outil run . cle-publique
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "cle=$cle" >> $env:GITHUB_OUTPUT
+
+      - name: QG.exe accepte ce manifeste
+        run: |
+          $sortie = Join-Path $env:RUNNER_TEMP 'verification.txt'
+          $p = Start-Process -FilePath site\QG.exe -ArgumentList '-verifier-maj', (Resolve-Path site\stable.json).Path -Wait -PassThru -RedirectStandardError $sortie
+          Get-Content $sortie -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "QG.exe refuse ce manifeste (code $($p.ExitCode))" }
+
+      - name: Site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deployer:
+    needs: preparer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - name: Mise en ligne
+        id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Outil
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Go 1.24.7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.24.7'
+          cache: false
+
+      - name: Vérification en ligne
+        env:
+          QG_CLE_PUBLIQUE: ${{ needs.preparer.outputs.cle }}
+          VERSION: ${{ needs.preparer.outputs.version }}
+        run: go -C outil run . verifier "${URL_PUBLIQUE}stable.json" "$VERSION"
