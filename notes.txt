@@ -1,0 +1,1 @@
+Tes agents et l'assistant peuvent retirer un doublon quand tu le demandes : ils comparent d'abord les deux documents, et le fichier retiré part dans _Corbeille, où tu peux le récupérer.
