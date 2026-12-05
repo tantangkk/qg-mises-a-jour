@@ -1,3 +1,2 @@
-version=1.1.0
-commit=f1d1e6ec4b7900c8597e73aa801133fa7a03bafa
-premiere=1
+version=1.1.1
+commit=930d3d83d7c29964d9bd3e35e581c625389095aa
