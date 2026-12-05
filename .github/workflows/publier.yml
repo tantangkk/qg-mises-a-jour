@@ -104,10 +104,13 @@ jobs:
           path: version
           persist-credentials: false
 
-      - name: Même exe que celui testé
+      - name: Même exe que celui testé, fichiers ordinaires seulement
         env:
           EMPREINTE: ${{ needs.tester.outputs.empreinte }}
-        run: echo "$EMPREINTE  version/QG.exe" | sha256sum -c -
+        run: |
+          echo "$EMPREINTE  version/QG.exe" | sha256sum -c -
+          autres=$(find version -path version/.git -prune -o ! -type f ! -type d -print)
+          if [ -n "$autres" ]; then echo "Liens ou fichiers spéciaux refusés : $autres"; exit 1; fi
 
       - name: Go 1.24.7
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -247,13 +250,15 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           go -C outil run . verifier "$($env:URL_PUBLIQUE)stable.json" $env:VERSION
 
+      # Code de sortie de -tester-maj : 0 = plus récente téléchargée et vérifiée, 3 = déjà à jour,
+      # 1 = échec. (QG 1.1.0 renvoyait 0 dans les deux premiers cas.)
       - name: La nouvelle version lit le site comme un QG installé
         run: |
           $sortie = Join-Path $env:RUNNER_TEMP 'nouvelle.txt'
           $dossier = Join-Path $env:RUNNER_TEMP 'maj-nouvelle'
           $p = Start-Process -FilePath version\QG.exe -ArgumentList '-tester-maj', $dossier -Wait -PassThru -RedirectStandardError $sortie
           Get-Content $sortie -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0) { throw "La nouvelle version ne lit pas le site (code $($p.ExitCode))" }
+          if ($p.ExitCode -ne 3) { throw "La nouvelle version ne lit pas le site, ou s'y trouve dépassée (code $($p.ExitCode))" }
 
       - name: Version précédente
         if: needs.signer.outputs.precedente != ''
@@ -273,9 +278,9 @@ jobs:
           for ($i = 1; $i -le 12; $i++) {
             $dossier = Join-Path $env:RUNNER_TEMP "maj-precedente-$i"
             $p = Start-Process -FilePath precedente\QG.exe -ArgumentList '-tester-maj', $dossier -Wait -PassThru -RedirectStandardError $sortie
-            $texte = Get-Content $sortie -Raw -ErrorAction SilentlyContinue
-            Write-Host $texte
-            if ($p.ExitCode -eq 0 -and $texte -match [regex]::Escape("vérifié QG $env:VERSION")) { exit 0 }
+            Get-Content $sortie -ErrorAction SilentlyContinue
+            $recue = Get-ChildItem $dossier -Recurse -Filter "QG-$env:VERSION.exe" -ErrorAction SilentlyContinue
+            if ($p.ExitCode -eq 0 -and $recue) { exit 0 }
             Start-Sleep -Seconds 60
           }
           throw "La version précédente ne récupère pas QG $env:VERSION"

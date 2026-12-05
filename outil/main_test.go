@@ -124,6 +124,26 @@ func TestPreparerEtVerifier(t *testing.T) {
 	}
 }
 
+// Un lien à la place d'un fichier (notes.txt vers l'environnement, par exemple) est refusé.
+func TestPreparerRefuseLesLiens(t *testing.T) {
+	k := key(t, 1)
+	live := ""
+	base := serve(t, &live)
+	for _, name := range []string{"notes.txt", "version.txt", "QG.exe"} {
+		dir := version(t, "1.1.0", k, true)
+		target := filepath.Join(t.TempDir(), "ailleurs")
+		data, _ := os.ReadFile(filepath.Join(dir, name))
+		_ = os.WriteFile(target, data, 0o644)
+		_ = os.Remove(filepath.Join(dir, name))
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skip("liens symboliques indisponibles :", err)
+		}
+		if _, err := prepare(k, dir, t.TempDir(), base, true); err == nil {
+			t.Fatalf("%s en lien symbolique accepté", name)
+		}
+	}
+}
+
 func TestCut(t *testing.T) {
 	if got := cut("été", 2); got != "é" {
 		t.Errorf("cut = %q", got)

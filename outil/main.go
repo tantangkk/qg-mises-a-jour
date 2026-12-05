@@ -103,6 +103,20 @@ func prepare(k ed25519.PrivateKey, dir, site, base string, first bool) (string, 
 		return "", errors.New("adresse publique attendue sous la forme https://…/")
 	}
 	pub := k.Public().(ed25519.PublicKey)
+	// Fichiers ordinaires seulement : un lien (vers /proc/self/environ, par exemple) ferait lire
+	// autre chose, jusqu'à la graine elle-même, et le publierait dans le manifeste.
+	for _, name := range []string{"QG.exe", "version.txt", "notes.txt"} {
+		fi, err := os.Lstat(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) && name == "notes.txt" {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !fi.Mode().IsRegular() {
+			return "", fmt.Errorf("%s n'est pas un fichier ordinaire : refusé", name)
+		}
+	}
 	vb, err := os.ReadFile(filepath.Join(dir, "version.txt"))
 	if err != nil {
 		return "", err
