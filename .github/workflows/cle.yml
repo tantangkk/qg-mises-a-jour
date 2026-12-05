@@ -5,6 +5,7 @@ name: Clé publique
 on:
   push:
     branches: [main]
+    paths-ignore: [publication.txt]
   workflow_dispatch:
 
 permissions:

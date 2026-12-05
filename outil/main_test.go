@@ -59,9 +59,12 @@ func TestPreparerEtVerifier(t *testing.T) {
 	base := serve(t, &live)
 	retries, pause = 1, 0
 
-	// Première publication : site vide.
+	// Site vide : refusé sans « première publication », accepté avec.
+	if _, err := prepare(k, version(t, "1.1.0", k, true), t.TempDir(), base, false); err == nil {
+		t.Fatal("site vide accepté sans première publication")
+	}
 	site1 := t.TempDir()
-	if v, err := prepare(k, version(t, "1.1.0", k, true), site1, base, false); err != nil || v != "1.1.0" {
+	if v, err := prepare(k, version(t, "1.1.0", k, true), site1, base, true); err != nil || v != "1.1.0" {
 		t.Fatalf("première publication : %v %v", v, err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(site1, "stable.json"))

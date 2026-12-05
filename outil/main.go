@@ -9,7 +9,8 @@
 //	    contrôle le QG.exe de <dossier-version> (taille, clé publique compilée, version plus récente
 //	    que celle en ligne), signe le manifeste et prépare le site : stable.json, QG.exe,
 //	    QG-x.y.z.exe, la version précédente et une page de téléchargement. Affiche la version.
-//	    Avec QG_PREMIERE=1, publie même si la version en ligne est illisible (site neuf).
+//	    Seulement avec QG_PREMIERE=1 : publie même si la version en ligne est absente ou illisible
+//	    (site neuf, ou nouvelle clé après la perte de l'ancienne).
 //	outil verifier <https://…/stable.json> <x.y.z>
 //	    relit la version en ligne : signature, numéro, puis taille et empreinte de l'exe annoncé.
 //	    La clé publique vient de QG_CLE_PUBLIQUE.
@@ -166,13 +167,13 @@ func prepare(k ed25519.PrivateKey, dir, site, base string, first bool) (string, 
 func published(base string, pub ed25519.PublicKey, first bool) (*maj.Manifest, []byte, error) {
 	raw, status, err := get(base+"stable.json", 64<<10)
 	if err != nil || status != 200 {
-		if status == 404 || first {
+		if first {
 			return nil, nil, nil // premier site
 		}
 		if err == nil {
 			err = fmt.Errorf("réponse %d", status)
 		}
-		return nil, nil, fmt.Errorf("version en ligne illisible (%v) ; si le site est neuf, relance avec « première publication »", err)
+		return nil, nil, fmt.Errorf("version en ligne illisible (%v) ; pour un site neuf, ajouter premiere=1 à publication.txt", err)
 	}
 	m, err := maj.Verify(raw, pub)
 	if err != nil {

@@ -1,17 +1,16 @@
-# Publie la version envoyée sur la branche « version » (QG.exe, version.txt, notes.txt) :
-# auto-test sur un vrai Windows, signature du manifeste, relecture par QG.exe lui-même,
-# mise en ligne sur https://qg.app-etabli.fr (GitHub Pages), puis vérification en ligne.
+# Publie la version désignée par publication.txt (version= et commit= de la branche « version »,
+# qui contient QG.exe, version.txt, notes.txt et maj.go). Un envoi sur main qui modifie
+# publication.txt lance la publication ; elle peut aussi être relancée à la main.
+#
+# La clé de signature n'est donnée qu'au job « signer », qui n'exécute jamais l'exe : l'exe
+# tourne dans d'autres machines, sans aucun secret.
 name: Publier
 
 on:
   push:
-    branches: [version]
+    branches: [main]
+    paths: [publication.txt]
   workflow_dispatch:
-    inputs:
-      premiere:
-        description: Première publication (le site ne répond pas encore)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -24,15 +23,74 @@ env:
   URL_PUBLIQUE: https://qg.app-etabli.fr/
 
 jobs:
-  preparer:
+  tester:
+    name: Auto-test sur Windows
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
       run:
         shell: pwsh
     outputs:
-      version: ${{ steps.signature.outputs.version }}
+      version: ${{ steps.publication.outputs.version }}
+      commit: ${{ steps.publication.outputs.commit }}
+      premiere: ${{ steps.publication.outputs.premiere }}
+      empreinte: ${{ steps.empreinte.outputs.sha256 }}
+    steps:
+      - name: Outil
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Publication demandée
+        id: publication
+        run: |
+          $t = Get-Content publication.txt -Raw
+          $v = [regex]::Match($t, '(?m)^version=(\d{1,4}\.\d{1,4}\.\d{1,4})\s*$').Groups[1].Value
+          $c = [regex]::Match($t, '(?m)^commit=([0-9a-f]{40})\s*$').Groups[1].Value
+          $p = [regex]::Match($t, '(?m)^premiere=(1)\s*$').Groups[1].Value
+          if (-not $v -or -not $c) { throw 'publication.txt : lignes version= et commit= attendues' }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "commit=$c" >> $env:GITHUB_OUTPUT
+          "premiere=$p" >> $env:GITHUB_OUTPUT
+
+      - name: Version à publier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.publication.outputs.commit }}
+          path: version
+          persist-credentials: false
+
+      - name: Contrôles
+        env:
+          VERSION: ${{ steps.publication.outputs.version }}
+        run: |
+          if ((Get-Content version\version.txt -Raw).Trim() -ne $env:VERSION) { throw 'version.txt ne correspond pas à publication.txt' }
+          # Fins de ligne ignorées : Git peut les convertir à l'extraction sous Windows.
+          $qg = (Get-Content version\maj.go -Raw) -replace "`r", ''
+          $outil = (Get-Content outil\maj\maj.go -Raw) -replace "`r", ''
+          if ($qg -cne $outil) { throw 'Format du manifeste différent entre QG et l''outil (maj.go)' }
+
+      # Empreinte prise avant toute exécution : le job « signer » signe exactement cet exe.
+      - name: Empreinte de l'exe
+        id: empreinte
+        run: |
+          "sha256=$((Get-FileHash version\QG.exe -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_OUTPUT
+
+      - name: Auto-test
+        run: |
+          $rapport = Join-Path $env:RUNNER_TEMP 'rapport.txt'
+          $p = Start-Process -FilePath version\QG.exe -ArgumentList '-selftest', $rapport -Wait -PassThru
+          Get-Content $rapport
+          if ($p.ExitCode -ne 0) { throw "Auto-test en échec (code $($p.ExitCode))" }
+
+  signer:
+    name: Signature (sans exécuter l'exe)
+    needs: tester
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
       cle: ${{ steps.signature.outputs.cle }}
+      precedente: ${{ steps.precedente.outputs.fichier }}
     steps:
       - name: Outil
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,9 +100,14 @@ jobs:
       - name: Version à publier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: version
+          ref: ${{ needs.tester.outputs.commit }}
           path: version
           persist-credentials: false
+
+      - name: Même exe que celui testé
+        env:
+          EMPREINTE: ${{ needs.tester.outputs.empreinte }}
+        run: echo "$EMPREINTE  version/QG.exe" | sha256sum -c -
 
       - name: Go 1.24.7
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -54,43 +117,87 @@ jobs:
 
       - name: Tests de l'outil
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
           go -C outil vet ./...
           go -C outil test ./...
 
-      - name: Auto-test de QG sur Windows
-        run: |
-          $rapport = Join-Path $env:RUNNER_TEMP 'rapport.txt'
-          $p = Start-Process -FilePath version\QG.exe -ArgumentList '-selftest', $rapport -Wait -PassThru
-          Get-Content $rapport
-          if ($p.ExitCode -ne 0) { throw "Auto-test en échec (code $($p.ExitCode))" }
-
-      - name: Signature
+      - name: Signature et site
         id: signature
         env:
           QG_CLE_SIGNATURE: ${{ secrets.QG_CLE_SIGNATURE }}
-          QG_PREMIERE: ${{ inputs.premiere && '1' || '' }}
+          QG_PREMIERE: ${{ needs.tester.outputs.premiere }}
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $v = go -C outil run . preparer ..\version ..\site $env:URL_PUBLIQUE
-          $cle = go -C outil run . cle-publique
-          "version=$v" >> $env:GITHUB_OUTPUT
-          "cle=$cle" >> $env:GITHUB_OUTPUT
+          go -C outil run . preparer ../version ../site "$URL_PUBLIQUE"
+          cle=$(go -C outil run . cle-publique)
+          echo "cle=$cle" >> "$GITHUB_OUTPUT"
 
-      - name: QG.exe accepte ce manifeste
+      # La version précédente (gardée en ligne pour revenir en arrière) servira à vérifier qu'un
+      # QG déjà installé récupère bien la nouvelle.
+      - name: Version précédente
+        id: precedente
+        env:
+          VERSION: ${{ needs.tester.outputs.version }}
         run: |
-          $sortie = Join-Path $env:RUNNER_TEMP 'verification.txt'
-          $p = Start-Process -FilePath site\QG.exe -ArgumentList '-verifier-maj', (Resolve-Path site\stable.json).Path -Wait -PassThru -RedirectStandardError $sortie
-          Get-Content $sortie -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0) { throw "QG.exe refuse ce manifeste (code $($p.ExitCode))" }
+          mkdir -p manifeste precedente
+          cp site/stable.json manifeste/
+          for f in site/QG-*.exe; do
+            if [ "$f" != "site/QG-$VERSION.exe" ]; then cp "$f" precedente/QG.exe; echo "fichier=$(basename "$f")" >> "$GITHUB_OUTPUT"; fi
+          done
 
-      - name: Site
+      - name: Manifeste pour la relecture
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifeste
+          path: manifeste
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Version précédente pour la vérification
+        if: steps.precedente.outputs.fichier != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: precedente
+          path: precedente
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Site pour GitHub Pages
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
 
+  controler:
+    name: Relecture par QG.exe
+    needs: [tester, signer]
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Version à publier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.tester.outputs.commit }}
+          path: version
+          persist-credentials: false
+
+      - name: Manifeste signé
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: manifeste
+          path: manifeste
+
+      - name: QG.exe accepte ce manifeste et cette adresse
+        run: |
+          $sortie = Join-Path $env:RUNNER_TEMP 'verification.txt'
+          $arguments = @('-verifier-maj', (Resolve-Path manifeste\stable.json).Path, '-adresse', $env:URL_PUBLIQUE)
+          $p = Start-Process -FilePath version\QG.exe -ArgumentList $arguments -Wait -PassThru -RedirectStandardError $sortie
+          Get-Content $sortie -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "QG.exe refuse ce manifeste (code $($p.ExitCode))" }
+
   deployer:
-    needs: preparer
+    name: Mise en ligne
+    needs: [signer, controler]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -101,13 +208,29 @@ jobs:
       name: github-pages
       url: ${{ steps.pages.outputs.page_url }}
     steps:
-      - name: Mise en ligne
+      - name: GitHub Pages
         id: pages
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
+  verifier:
+    name: Vérification en ligne
+    needs: [tester, signer, deployer]
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
       - name: Outil
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - name: Version publiée
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.tester.outputs.commit }}
+          path: version
           persist-credentials: false
 
       - name: Go 1.24.7
@@ -116,8 +239,43 @@ jobs:
           go-version: '1.24.7'
           cache: false
 
-      - name: Vérification en ligne
+      - name: Manifeste et exe en ligne
         env:
-          QG_CLE_PUBLIQUE: ${{ needs.preparer.outputs.cle }}
-          VERSION: ${{ needs.preparer.outputs.version }}
-        run: go -C outil run . verifier "${URL_PUBLIQUE}stable.json" "$VERSION"
+          QG_CLE_PUBLIQUE: ${{ needs.signer.outputs.cle }}
+          VERSION: ${{ needs.tester.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go -C outil run . verifier "$($env:URL_PUBLIQUE)stable.json" $env:VERSION
+
+      - name: La nouvelle version lit le site comme un QG installé
+        run: |
+          $sortie = Join-Path $env:RUNNER_TEMP 'nouvelle.txt'
+          $dossier = Join-Path $env:RUNNER_TEMP 'maj-nouvelle'
+          $p = Start-Process -FilePath version\QG.exe -ArgumentList '-tester-maj', $dossier -Wait -PassThru -RedirectStandardError $sortie
+          Get-Content $sortie -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "La nouvelle version ne lit pas le site (code $($p.ExitCode))" }
+
+      - name: Version précédente
+        if: needs.signer.outputs.precedente != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: precedente
+          path: precedente
+
+      # Un QG déjà installé doit voir et télécharger la nouvelle version (le cache du site peut
+      # servir l'ancien manifeste quelques minutes).
+      - name: La version précédente récupère la nouvelle
+        if: needs.signer.outputs.precedente != ''
+        env:
+          VERSION: ${{ needs.tester.outputs.version }}
+        run: |
+          $sortie = Join-Path $env:RUNNER_TEMP 'precedente.txt'
+          for ($i = 1; $i -le 12; $i++) {
+            $dossier = Join-Path $env:RUNNER_TEMP "maj-precedente-$i"
+            $p = Start-Process -FilePath precedente\QG.exe -ArgumentList '-tester-maj', $dossier -Wait -PassThru -RedirectStandardError $sortie
+            $texte = Get-Content $sortie -Raw -ErrorAction SilentlyContinue
+            Write-Host $texte
+            if ($p.ExitCode -eq 0 -and $texte -match [regex]::Escape("vérifié QG $env:VERSION")) { exit 0 }
+            Start-Sleep -Seconds 60
+          }
+          throw "La version précédente ne récupère pas QG $env:VERSION"
